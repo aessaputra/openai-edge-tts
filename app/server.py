@@ -161,7 +161,7 @@ def text_to_speech():
 # OpenAI endpoint format
 @app.route('/health', methods=['GET'])
 def health():
-    return jsonify({"status": "ok"})
+    return jsonify({"status": "ok", "version": os.getenv("GIT_SHA", "unknown")})
 
 @app.route('/v1/models', methods=['GET', 'POST'])
 @app.route('/models', methods=['GET', 'POST'])

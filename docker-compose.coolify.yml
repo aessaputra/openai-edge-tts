@@ -1,6 +1,6 @@
 services:
   app:
-    image: ghcr.io/aessaputra/openai-edge-tts:3.0.0
+    image: ghcr.io/aessaputra/openai-edge-tts:latest
     restart: unless-stopped
     environment:
       - SERVICE_URL_APP_5050
