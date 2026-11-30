@@ -120,10 +120,7 @@ def test_speech_returns_500_when_tts_generation_fails(monkeypatch):
     )
 
     assert response.status_code == 500
-    assert response.json == {
-        "error": "An internal server error occurred",
-        "details": "tts unavailable",
-    }
+    assert response.json == {"error": "An internal server error occurred"}
 
 
 def test_speech_sse_stream_returns_encoded_audio_events(monkeypatch):
@@ -168,7 +165,7 @@ def test_speech_sse_stream_reports_generator_error(monkeypatch):
     ]
 
     assert response.mimetype == "text/event-stream"
-    assert events == [{"type": "error", "error": "stream unavailable"}]
+    assert events == [{"type": "error", "error": "An internal server error occurred"}]
 
 
 def test_models_route_returns_openai_and_legacy_shapes():

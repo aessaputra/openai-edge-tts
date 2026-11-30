@@ -19,6 +19,7 @@ import time
 from tts_limits import acquire_generation_slot, release_generation_slot
 
 from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.exceptions import HTTPException
 
 from config import DEFAULT_CONFIGS
 from handle_text import prepare_tts_input_with_context
@@ -49,6 +50,7 @@ DEFAULT_VOICE = os.getenv('DEFAULT_VOICE', DEFAULT_CONFIGS["DEFAULT_VOICE"])
 DEFAULT_RESPONSE_FORMAT = os.getenv('DEFAULT_RESPONSE_FORMAT', DEFAULT_CONFIGS["DEFAULT_RESPONSE_FORMAT"])
 DEFAULT_SPEED = float(os.getenv('DEFAULT_SPEED', str(DEFAULT_CONFIGS["DEFAULT_SPEED"])))
 MAX_INPUT_CHARS = int(os.getenv('MAX_INPUT_CHARS', '5000'))
+MAX_CONTENT_LENGTH = int(os.getenv('MAX_CONTENT_LENGTH', str(1024 * 1024)))
 TTS_TIMEOUT_SECONDS = float(os.getenv('TTS_TIMEOUT_SECONDS', '60'))
 
 # CORS: allow all origins so the public deployment works from any browser client.
@@ -60,8 +62,9 @@ app.config.update(
     API_VERSION="v1",
     OPENAPI_VERSION="3.0.2",
     OPENAPI_URL_PREFIX="/",
-    OPENAPI_SWAGGER_UI_PATH="/docs",
+    OPENAPI_SWAGGER_UI_PATH="/",
     OPENAPI_SWAGGER_UI_URL="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/",
+    MAX_CONTENT_LENGTH=MAX_CONTENT_LENGTH,
 )
 api = Api(app)
 api.spec.components.security_scheme(
@@ -220,18 +223,29 @@ def _stream_with_timeout(text, voice, speed):
     chunks = queue.Queue(maxsize=1)
     finished = object()
     consumer_closed = threading.Event()
+    deadline = time.monotonic() + TTS_TIMEOUT_SECONDS
+    timeout = TimeoutError("TTS stream timed out")
 
     def publish(item):
         while not consumer_closed.is_set():
             try:
-                chunks.put(item, timeout=0.05)
+                chunks.put(item, timeout=min(0.05, max(0, deadline - time.monotonic())))
                 return
             except queue.Full:
-                continue
+                if time.monotonic() >= deadline:
+                    consumer_closed.set()
+                    try:
+                        chunks.put_nowait(timeout)
+                    except queue.Full:
+                        pass
+                    return
 
     def produce():
         try:
             for chunk in generate_speech_stream(text, voice, speed):
+                if time.monotonic() >= deadline:
+                    consumer_closed.set()
+                    return
                 publish(chunk)
                 if consumer_closed.is_set():
                     return
@@ -246,7 +260,6 @@ def _stream_with_timeout(text, voice, speed):
         release_generation_slot()
         executor.shutdown(wait=False)
         raise
-    deadline = time.monotonic() + TTS_TIMEOUT_SECONDS
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -260,6 +273,8 @@ def _stream_with_timeout(text, voice, speed):
                 break
             if isinstance(item, BaseException):
                 raise item
+            if time.monotonic() >= deadline:
+                raise TimeoutError("TTS stream timed out")
             yield item
     finally:
         consumer_closed.set()
@@ -294,11 +309,12 @@ def generate_sse_audio_stream(chunks, voice, speed):
         yield f"data: {json.dumps(completion_event)}\n\n"
         
     except Exception as e:
-        print(f"Error during SSE streaming: {e}")
-        # Send error event
+        app.logger.error(f"Error during SSE streaming: {e!s}")
+        # Do not leak internal exception text to streaming clients.
+        message = str(e) if isinstance(e, TimeoutError) else "An internal server error occurred"
         error_event = {
             "type": "error",
-            "error": str(e)
+            "error": message
         }
         yield f"data: {json.dumps(error_event)}\n\n"
 
@@ -365,7 +381,11 @@ def text_to_speech():
             speed_to_rate(speed)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
-        
+
+        if response_format not in AUDIO_FORMAT_MIME_TYPES:
+            supported = ", ".join(AUDIO_FORMAT_MIME_TYPES)
+            return jsonify({"error": f"'response_format' must be one of: {supported}"}), 400
+
         # Check stream format - only "sse" triggers streaming
         stream_format = data.get('stream_format', 'audio')  # 'audio' (default) or 'sse'
         
@@ -395,10 +415,12 @@ def text_to_speech():
             audio_data = _read_and_cleanup(output_file_path)
             return _audio_response(audio_data, mime_type)
             
+    except HTTPException:
+        raise
     except Exception as e:
         app.logger.error(f"Error in text_to_speech: {e!s}\n{traceback.format_exc()}")
         # Return a 500 error for unhandled exceptions, which is more standard than 400
-        return jsonify({"error": "An internal server error occurred", "details": str(e)}), 500
+        return jsonify({"error": "An internal server error occurred"}), 500
 
 # OpenAI endpoint format
 @blp.route('/health', methods=['GET'])

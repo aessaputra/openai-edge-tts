@@ -47,7 +47,10 @@ jobs:
           docker run -d --name tts-pr -p 5050:5050 openai-edge-tts:pr
           docker exec tts-pr ffmpeg -version
           for i in $(seq 1 15); do
-            curl -fsS http://127.0.0.1:5050/health && exit 0
+            curl -fsS http://127.0.0.1:5050/health \
+              && curl -fsS http://127.0.0.1:5050/openapi.json >/dev/null \
+              && curl -fsS http://127.0.0.1:5050/ | grep -qi swagger \
+              && exit 0
             sleep 2
           done
           docker logs tts-pr

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 url=${1:?usage: verify_health.sh <health-url> [attempts] [interval-seconds]}
-attempts=${2:-40}
+attempts=${2:-60}
 interval=${3:-15}
 
 for i in $(seq 1 "$attempts"); do
