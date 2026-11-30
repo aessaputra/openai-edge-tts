@@ -33,6 +33,13 @@ jobs:
           python -m pip install --upgrade "pip>=25.1"
           python -m pip install --group dev
           ruff check app/
+          pytest -q --cov=app --cov-report=term-missing --cov-report=xml
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -53,12 +60,17 @@ jobs:
       - name: Smoke test
         run: |
           docker run -d --name tts-pr -p 5050:5050 openai-edge-tts:pr
+          docker exec tts-pr ffmpeg -version
           for i in $(seq 1 15); do
             curl -fsS http://127.0.0.1:5050/health && exit 0
             sleep 2
           done
           docker logs tts-pr
           exit 1
+
+      - name: Test TTS in container
+        run: |
+          docker exec tts-pr python -c "import sys; sys.path.insert(0, '/app'); from tts_handler import generate_speech; from pathlib import Path; p=generate_speech('CI audio conversion check', 'alloy', 'wav', 1.0); assert Path(p).suffix == '.wav' and Path(p).stat().st_size > 0; Path(p).unlink()"
 
   publish:
     if: github.event_name != 'pull_request'
@@ -81,6 +93,13 @@ jobs:
           python -m pip install --upgrade "pip>=25.1"
           python -m pip install --group dev
           ruff check app/
+          pytest -q --cov=app --cov-report=term-missing --cov-report=xml
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
 
       - name: Login to GHCR
         uses: docker/login-action@v4

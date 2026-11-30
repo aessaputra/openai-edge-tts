@@ -9,6 +9,12 @@ import traceback
 import json
 import base64
 import logging
+import concurrent.futures
+import queue
+import threading
+import time
+
+from tts_limits import acquire_generation_slot, release_generation_slot
 
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -40,6 +46,8 @@ PORT = int(os.getenv('PORT', str(DEFAULT_CONFIGS["PORT"])))
 DEFAULT_VOICE = os.getenv('DEFAULT_VOICE', DEFAULT_CONFIGS["DEFAULT_VOICE"])
 DEFAULT_RESPONSE_FORMAT = os.getenv('DEFAULT_RESPONSE_FORMAT', DEFAULT_CONFIGS["DEFAULT_RESPONSE_FORMAT"])
 DEFAULT_SPEED = float(os.getenv('DEFAULT_SPEED', str(DEFAULT_CONFIGS["DEFAULT_SPEED"])))
+MAX_INPUT_CHARS = int(os.getenv('MAX_INPUT_CHARS', '5000'))
+TTS_TIMEOUT_SECONDS = float(os.getenv('TTS_TIMEOUT_SECONDS', '60'))
 
 # CORS: allow all origins so the public deployment works from any browser client.
 CORS(app, resources={r"/*": {"origins": "*"}})
@@ -67,11 +75,109 @@ def _read_and_cleanup(path: str) -> bytes:
             pass
 
 
-def generate_sse_audio_stream(text, voice, speed):
+def _cleanup_late_result(completed):
+    if completed.cancelled():
+        release_generation_slot()
+        return
+    try:
+        os.unlink(completed.result())
+    except OSError:
+        app.logger.exception("Failed to clean up audio from timed-out TTS generation")
+    except Exception:
+        app.logger.exception("Timed-out TTS generation failed before returning an audio file")
+    finally:
+        release_generation_slot()
+
+
+def _generate_with_timeout(text, voice, response_format, speed):
+    if not acquire_generation_slot():
+        raise RuntimeError("TTS capacity is full")
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        future = executor.submit(generate_speech, text, voice, response_format, speed)
+    except Exception:
+        release_generation_slot()
+        executor.shutdown(wait=False)
+        raise
+    try:
+        result = future.result(timeout=TTS_TIMEOUT_SECONDS)
+    except concurrent.futures.TimeoutError:
+        future.add_done_callback(_cleanup_late_result)
+        raise TimeoutError("TTS generation timed out")
+    except Exception:
+        release_generation_slot()
+        raise
+    else:
+        release_generation_slot()
+        return result
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _stream_with_timeout(text, voice, speed):
+    if not acquire_generation_slot():
+        raise RuntimeError("TTS capacity is full")
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    chunks = queue.Queue(maxsize=1)
+    finished = object()
+    consumer_closed = threading.Event()
+
+    def publish(item):
+        while not consumer_closed.is_set():
+            try:
+                chunks.put(item, timeout=0.05)
+                return
+            except queue.Full:
+                continue
+
+    def produce():
+        try:
+            for chunk in generate_speech_stream(text, voice, speed):
+                publish(chunk)
+                if consumer_closed.is_set():
+                    return
+        except BaseException as error:
+            publish(error)
+        finally:
+            publish(finished)
+
+    try:
+        future = executor.submit(produce)
+    except Exception:
+        release_generation_slot()
+        executor.shutdown(wait=False)
+        raise
+    deadline = time.monotonic() + TTS_TIMEOUT_SECONDS
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("TTS stream timed out")
+            try:
+                item = chunks.get(timeout=remaining)
+            except queue.Empty:
+                raise TimeoutError("TTS stream timed out")
+            if item is finished:
+                break
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+    finally:
+        consumer_closed.set()
+        if future.done():
+            release_generation_slot()
+        else:
+            future.add_done_callback(lambda completed: release_generation_slot())
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
+def generate_sse_audio_stream(chunks, voice, speed):
     """Generator function for SSE streaming with JSON events."""
     try:
         # Generate streaming audio chunks and convert to SSE format
-        for chunk in generate_speech_stream(text, voice, speed):
+        for chunk in chunks:
             # Base64 encode the audio chunk
             encoded_audio = base64.b64encode(chunk).decode('utf-8')
             
@@ -112,6 +218,10 @@ def text_to_speech():
             return jsonify({"error": "Missing 'input' in request body"}), 400
 
         text = data.get('input')
+        if not isinstance(text, str):
+            return jsonify({"error": "'input' must be a string"}), 400
+        if len(text) > MAX_INPUT_CHARS:
+            return jsonify({"error": f"'input' must be at most {MAX_INPUT_CHARS} characters"}), 400
 
         text = prepare_tts_input_with_context(text)
 
@@ -135,7 +245,7 @@ def text_to_speech():
         if stream_format == 'sse':
             # Return SSE streaming response with JSON events
             def generate_sse():
-                yield from generate_sse_audio_stream(text, voice, speed)
+                yield from generate_sse_audio_stream(_stream_with_timeout(text, voice, speed), voice, speed)
             
             return Response(
                 generate_sse(),
@@ -149,7 +259,10 @@ def text_to_speech():
             )
         else:
             # Return raw audio data (like OpenAI) - can be piped to ffplay
-            output_file_path = generate_speech(text, voice, response_format, speed)
+            try:
+                output_file_path = _generate_with_timeout(text, voice, response_format, speed)
+            except TimeoutError:
+                return jsonify({"error": "TTS generation timed out"}), 504
             audio_data = _read_and_cleanup(output_file_path)
             return _audio_response(audio_data, mime_type)
             

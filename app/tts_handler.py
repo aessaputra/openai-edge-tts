@@ -95,8 +95,8 @@ def _generate_audio(text, voice, response_format, speed):
 
     # Check if FFmpeg is installed
     if not is_ffmpeg_installed():
-        print("FFmpeg is not available. Returning unmodified mp3 file.")
-        return temp_mp3_path # Return the original mp3 path, it won't be cleaned by this function
+        Path(temp_mp3_path).unlink(missing_ok=True)
+        raise RuntimeError(f"FFmpeg is required for {response_format} output")
 
     # Create a new temporary file for the converted output
     converted_file_obj = tempfile.NamedTemporaryFile(delete=False, suffix=f".{response_format}")

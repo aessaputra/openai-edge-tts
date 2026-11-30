@@ -37,14 +37,14 @@ def prepare_tts_input_with_context(text: str) -> str:
     # Remove links while keeping the link text
     text = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", text)
 
+    # Remove code blocks (multi-line) with a description
+    text = re.sub(r"```([\s\S]+?)```", r"(code block omitted)", text)
+
     # Describe inline code
     text = re.sub(r"`([^`]+)`", r"code snippet: \1", text)
 
     # Remove bold/italic symbols but keep the content
     text = re.sub(r"(\*\*|__|\*|_)", '', text)
-
-    # Remove code blocks (multi-line) with a description
-    text = re.sub(r"```([\s\S]+?)```", r"(code block omitted)", text)
 
     # Remove image syntax but add alt text if available
     text = re.sub(r"!\[([^\]]*)\]\([^\)]+\)", r"Image: \1", text)

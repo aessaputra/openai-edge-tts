@@ -1,5 +1,12 @@
 [dependency-groups]
-dev = ["ruff==0.17.6"]
+dev = ["pytest==8.4.2", "pytest-cov==7.1.0", "PyYAML==6.0.3", "ruff==0.17.6"]
+
+[tool.coverage.run]
+omit = ["tests/*"]
+
+[tool.pytest.ini_options]
+markers = ["e2e: calls real Edge TTS and FFmpeg; skipped unless RUN_E2E_TTS=1"]
+testpaths = ["tests"]
 
 [tool.ruff]
 target-version = "py312"
