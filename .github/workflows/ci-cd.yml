@@ -13,34 +13,19 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  validate:
+    uses: ./.github/workflows/validate.yml
+
   build-pr:
     if: github.event_name == 'pull_request'
+    needs: validate
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Validate
-        run: |
-          python -m compileall -q app
-          python -m pip install --upgrade "pip>=25.1"
-          python -m pip install -r requirements.txt
-          python -m pip install --group dev
-          ruff check app/
-          pytest -q --cov=app --cov-report=term-missing --cov-report=xml
-
-      - name: Upload coverage
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: coverage.xml
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -56,7 +41,6 @@ jobs:
           cache-from: type=gha
           build-args: |
             INSTALL_FFMPEG=true
-            GIT_SHA=${{ github.sha }}
 
       - name: Smoke test
         run: |
@@ -73,35 +57,21 @@ jobs:
         run: |
           docker exec tts-pr python -c "import sys; sys.path.insert(0, '/app'); from tts_handler import generate_speech; from pathlib import Path; p=generate_speech('CI audio conversion check', 'alloy', 'wav', 1.0); assert Path(p).suffix == '.wav' and Path(p).stat().st_size > 0; Path(p).unlink()"
 
+      - name: Remove container
+        if: always()
+        run: docker rm -f tts-pr || true
+
   publish:
     if: github.event_name != 'pull_request'
+    needs: validate
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Validate
-        run: |
-          python -m compileall -q app
-          python -m pip install --upgrade "pip>=25.1"
-          python -m pip install -r requirements.txt
-          python -m pip install --group dev
-          ruff check app/
-          pytest -q --cov=app --cov-report=term-missing --cov-report=xml
-
-      - name: Upload coverage
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: coverage.xml
 
       - name: Login to GHCR
         uses: docker/login-action@v4
@@ -140,7 +110,6 @@ jobs:
           push: true
           build-args: |
             INSTALL_FFMPEG=true
-            GIT_SHA=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -161,16 +130,7 @@ jobs:
           HEALTH_URL: ${{ secrets.APP_HEALTH_URL }}
         run: |
           if [ -z "$HEALTH_URL" ]; then
-            echo "APP_HEALTH_URL not set; skipping health check"
-            exit 0
+            echo "APP_HEALTH_URL is required for deployment verification" >&2
+            exit 1
           fi
-          for i in $(seq 1 40); do
-            if curl -fsS --max-time 10 "$HEALTH_URL" | grep -q "$GITHUB_SHA"; then
-              echo "healthy"
-              exit 0
-            fi
-            echo "attempt $i/40: waiting for $GITHUB_SHA"
-            sleep 15
-          done
-          echo "health check failed"
-          exit 1
+          ./scripts/verify_health.sh "$HEALTH_URL"

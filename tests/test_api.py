@@ -9,8 +9,7 @@ import pytest
 import server
 
 
-def test_health_returns_service_status(monkeypatch):
-    monkeypatch.setenv("GIT_SHA", "test-sha")
+def test_health_returns_service_status():
     response = server.app.test_client().get("/health")
 
     assert response.status_code == 200

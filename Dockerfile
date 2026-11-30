@@ -1,8 +1,5 @@
 FROM python:3.12-slim
 
-ARG GIT_SHA=unknown
-ENV GIT_SHA=$GIT_SHA
-
 ARG INSTALL_FFMPEG=false
 WORKDIR /app
 
