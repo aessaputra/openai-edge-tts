@@ -32,6 +32,5 @@ AUDIO_FORMAT_MIME_TYPES = {
     "opus": "audio/ogg",
     "aac": "audio/aac",
     "flac": "audio/flac",
-    "wav": "audio/wav",
-    "pcm": "audio/L16"
+    "wav": "audio/wav"
 }

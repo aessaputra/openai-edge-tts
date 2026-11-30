@@ -9,12 +9,12 @@ import pytest
 import server
 
 
-def test_health_returns_status_and_build_version(monkeypatch):
+def test_health_returns_service_status(monkeypatch):
     monkeypatch.setenv("GIT_SHA", "test-sha")
     response = server.app.test_client().get("/health")
 
     assert response.status_code == 200
-    assert response.json == {"status": "ok", "version": "test-sha"}
+    assert response.json == {"status": "ok"}
 
 
 def test_speech_requires_api_key(monkeypatch):

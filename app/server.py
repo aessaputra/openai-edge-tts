@@ -2,6 +2,8 @@
 
 from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
+from flask_smorest import Api, Blueprint
+import marshmallow as ma
 from gevent.pywsgi import WSGIServer
 from dotenv import load_dotenv
 import os
@@ -51,6 +53,101 @@ TTS_TIMEOUT_SECONDS = float(os.getenv('TTS_TIMEOUT_SECONDS', '60'))
 
 # CORS: allow all origins so the public deployment works from any browser client.
 CORS(app, resources={r"/*": {"origins": "*"}})
+
+# API documentation (flask-smorest / OpenAPI)
+app.config.update(
+    API_TITLE="OpenAI Edge TTS",
+    API_VERSION="v1",
+    OPENAPI_VERSION="3.0.2",
+    OPENAPI_URL_PREFIX="/",
+    OPENAPI_SWAGGER_UI_PATH="/docs",
+    OPENAPI_SWAGGER_UI_URL="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/",
+)
+api = Api(app)
+api.spec.components.security_scheme(
+    "BearerAuth",
+    {"type": "http", "scheme": "bearer", "bearerFormat": "API key"},
+)
+
+
+class SpeechRequestSchema(ma.Schema):
+    input = ma.fields.String(
+        required=True, metadata={"description": "Text to synthesize."}
+    )
+    model = ma.fields.String(
+        metadata={"description": "Accepted for OpenAI client compatibility; currently ignored."}
+    )
+    voice = ma.fields.String(
+        load_default=DEFAULT_VOICE,
+        metadata={"description": "Voice ID, for example id-ID-ArdiNeural."},
+    )
+    response_format = ma.fields.String(
+        load_default=DEFAULT_RESPONSE_FORMAT,
+        metadata={
+            "description": "Audio format: mp3, opus, aac, flac, or wav.",
+            "enum": ["mp3", "opus", "aac", "flac", "wav"],
+        },
+    )
+    speed = ma.fields.Float(
+        load_default=DEFAULT_SPEED,
+        metadata={
+            "description": "Playback speed multiplier between 0.25 and 4.0.",
+            "minimum": 0.25,
+            "maximum": 4.0,
+        },
+    )
+    stream_format = ma.fields.String(
+        load_default="audio",
+        metadata={
+            "description": "Use 'sse' for a text/event-stream response; other values return audio bytes.",
+            "enum": ["audio", "sse"],
+        },
+    )
+
+
+class HealthSchema(ma.Schema):
+    status = ma.fields.String()
+
+
+class ModelSchema(ma.Schema):
+    id = ma.fields.String()
+    object = ma.fields.String()
+    created = ma.fields.Integer()
+    owned_by = ma.fields.String()
+
+
+class ModelNameSchema(ma.Schema):
+    id = ma.fields.String()
+
+
+class ModelsSchema(ma.Schema):
+    object = ma.fields.String()
+    data = ma.fields.List(ma.fields.Nested(ModelSchema))
+    models = ma.fields.List(ma.fields.Nested(ModelNameSchema))
+
+
+class FormattedVoiceSchema(ma.Schema):
+    id = ma.fields.String()
+    name = ma.fields.String()
+
+
+class VoiceSchema(ma.Schema):
+    name = ma.fields.String()
+    gender = ma.fields.String()
+    language = ma.fields.String()
+
+
+class FormattedVoicesSchema(ma.Schema):
+    voices = ma.fields.List(ma.fields.Nested(FormattedVoiceSchema))
+
+
+class VoicesSchema(ma.Schema):
+    voices = ma.fields.List(ma.fields.Nested(VoiceSchema))
+
+
+api.spec.components.schema("SpeechRequest", schema=SpeechRequestSchema)
+
+blp = Blueprint("tts", __name__, description="OpenAI-compatible Edge TTS API")
 
 # DEFAULT_MODEL = os.getenv('DEFAULT_MODEL', 'tts-1')
 
@@ -206,8 +303,40 @@ def generate_sse_audio_stream(chunks, voice, speed):
         yield f"data: {json.dumps(error_event)}\n\n"
 
 # OpenAI endpoint format
-@app.route('/v1/audio/speech', methods=['POST'])
-@app.route('/audio/speech', methods=['POST'])  # Add this line for the alias
+@blp.route('/v1/audio/speech', methods=['POST'])
+@blp.doc(
+    summary="Generate speech audio",
+    description=(
+        "Returns audio bytes, or a text/event-stream of base64 audio deltas "
+        "when stream_format is 'sse'."
+    ),
+    security=[{"BearerAuth": []}],
+    requestBody={
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {"$ref": "#/components/schemas/SpeechRequest"}
+            }
+        },
+    },
+    responses={
+        "200": {
+            "description": (
+                "Audio bytes in the requested format, or text/event-stream when "
+                "stream_format is 'sse'."
+            ),
+            "content": {
+                mime: {"schema": {"type": "string", "format": "binary"}}
+                for mime in AUDIO_FORMAT_MIME_TYPES.values()
+            }
+            | {"text/event-stream": {"schema": {"type": "string"}}},
+        },
+        "400": {"description": "Invalid request body or parameters."},
+        "401": {"description": "Missing or invalid API key."},
+        "500": {"description": "Internal server error."},
+        "504": {"description": "TTS generation timed out."},
+    },
+)
 @require_api_key
 def text_to_speech():
     try:
@@ -272,14 +401,14 @@ def text_to_speech():
         return jsonify({"error": "An internal server error occurred", "details": str(e)}), 500
 
 # OpenAI endpoint format
-@app.route('/health', methods=['GET'])
+@blp.route('/health', methods=['GET'])
+@blp.response(200, HealthSchema, description="Service liveness")
 def health():
-    return jsonify({"status": "ok", "version": os.getenv("GIT_SHA", "unknown")})
+    return jsonify({"status": "ok"})
 
-@app.route('/v1/models', methods=['GET', 'POST'])
-@app.route('/models', methods=['GET', 'POST'])
-@app.route('/v1/audio/models', methods=['GET', 'POST'])
-@app.route('/audio/models', methods=['GET', 'POST'])
+@blp.route('/v1/models', methods=['GET', 'POST'])
+@blp.route('/v1/audio/models', methods=['GET', 'POST'])
+@blp.response(200, ModelsSchema, description="Available TTS models.")
 def list_models():
     payload = get_models_openai()
     # Legacy key kept for existing clients that parse "models".
@@ -287,13 +416,18 @@ def list_models():
     return jsonify(payload)
 
 # OpenAI endpoint format
-@app.route('/v1/audio/voices', methods=['GET', 'POST'])
-@app.route('/audio/voices', methods=['GET', 'POST'])
+@blp.route('/v1/audio/voices', methods=['GET', 'POST'])
+@blp.response(200, FormattedVoicesSchema, description="Voices with friendly IDs.")
 def list_voices_formatted():
     return jsonify({"voices": get_voices_formatted()})
 
-@app.route('/v1/voices', methods=['GET', 'POST'])
-@app.route('/voices', methods=['GET', 'POST'])
+@blp.route('/v1/voices', methods=['GET', 'POST'])
+@blp.response(200, VoicesSchema, description="Native Edge TTS voices.")
+@blp.doc(
+    summary="List native voices",
+    description="Optional 'language' or 'locale' filter, passed as query params or a JSON body.",
+    security=[{"BearerAuth": []}],
+)
 @require_api_key
 def list_voices():
     specific_language = None
@@ -309,11 +443,32 @@ def list_voices():
 
     return jsonify({"voices": get_voices(specific_language)})
 
-@app.route('/v1/voices/all', methods=['GET', 'POST'])
-@app.route('/voices/all', methods=['GET', 'POST'])
+@blp.route('/v1/voices/all', methods=['GET', 'POST'])
+@blp.response(200, VoicesSchema, description="All native Edge TTS voices.")
+@blp.doc(
+    summary="List all native voices",
+    description="Ignores language filters and returns every native voice.",
+    security=[{"BearerAuth": []}],
+)
 @require_api_key
 def list_all_voices():
     return jsonify({"voices": get_voices('all')})
+
+api.register_blueprint(blp)
+
+# Alternate aliases stay outside the smorest blueprint so they are not documented.
+app.add_url_rule('/audio/speech', endpoint='text_to_speech_alias',
+                 view_func=text_to_speech, methods=['POST'])
+app.add_url_rule('/models', endpoint='models_alias',
+                 view_func=list_models, methods=['GET', 'POST'])
+app.add_url_rule('/audio/models', endpoint='audio_models_alias',
+                 view_func=list_models, methods=['GET', 'POST'])
+app.add_url_rule('/audio/voices', endpoint='audio_voices_alias',
+                 view_func=list_voices_formatted, methods=['GET', 'POST'])
+app.add_url_rule('/voices', endpoint='voices_alias',
+                 view_func=list_voices, methods=['GET', 'POST'])
+app.add_url_rule('/voices/all', endpoint='voices_all_alias',
+                 view_func=list_all_voices, methods=['GET', 'POST'])
 
 print(" Edge TTS (Free Azure TTS) Replacement for OpenAI's TTS API")
 print(" ")
