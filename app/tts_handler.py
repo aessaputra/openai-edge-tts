@@ -3,6 +3,7 @@
 import asyncio
 import concurrent.futures
 import inspect
+import math
 
 import edge_tts
 import tempfile
@@ -14,6 +15,7 @@ from config import DEFAULT_CONFIGS
 
 # Language default (environment variable)
 DEFAULT_LANGUAGE = os.getenv('DEFAULT_LANGUAGE', DEFAULT_CONFIGS["DEFAULT_LANGUAGE"])
+FFMPEG_TIMEOUT_SECONDS = float(os.getenv('FFMPEG_TIMEOUT_SECONDS', '60'))
 
 # OpenAI voice names mapped to edge-tts equivalents
 voice_mapping = {
@@ -85,8 +87,13 @@ def _generate_audio(text, voice, response_format, speed):
         speed_rate = "+0%"
 
     # Generate the MP3 file
-    communicator = edge_tts.Communicate(text=text, voice=edge_tts_voice, rate=speed_rate)
-    communicator.save_sync(temp_mp3_path)
+    try:
+        communicator = edge_tts.Communicate(text=text, voice=edge_tts_voice, rate=speed_rate)
+        communicator.save_sync(temp_mp3_path)
+    except Exception:
+        temp_mp3_file_obj.close()
+        Path(temp_mp3_path).unlink(missing_ok=True)
+        raise
     temp_mp3_file_obj.close() # Explicitly close our file object for the initial mp3
 
     # If the requested format is mp3, return the generated file directly
@@ -94,12 +101,22 @@ def _generate_audio(text, voice, response_format, speed):
         return temp_mp3_path
 
     # Check if FFmpeg is installed
-    if not is_ffmpeg_installed():
+    try:
+        ffmpeg_installed = is_ffmpeg_installed()
+    except Exception:
+        temp_mp3_file_obj.close()
+        Path(temp_mp3_path).unlink(missing_ok=True)
+        raise
+    if not ffmpeg_installed:
         Path(temp_mp3_path).unlink(missing_ok=True)
         raise RuntimeError(f"FFmpeg is required for {response_format} output")
 
     # Create a new temporary file for the converted output
-    converted_file_obj = tempfile.NamedTemporaryFile(delete=False, suffix=f".{response_format}")
+    try:
+        converted_file_obj = tempfile.NamedTemporaryFile(delete=False, suffix=f".{response_format}")
+    except Exception:
+        Path(temp_mp3_path).unlink(missing_ok=True)
+        raise
     converted_path = converted_file_obj.name
     converted_file_obj.close() # Close file object, ffmpeg will write to the path
 
@@ -133,16 +150,22 @@ def _generate_audio(text, voice, response_format, speed):
 
     try:
         # Run FFmpeg command and ensure no errors occur
-        subprocess.run(ffmpeg_command, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    except subprocess.CalledProcessError as e:
-        # Clean up potentially created (but incomplete) converted file
+        subprocess.run(ffmpeg_command, check=True, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, timeout=FFMPEG_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
         Path(converted_path).unlink(missing_ok=True)
-        # Clean up the original mp3 file as well, since conversion failed
         Path(temp_mp3_path).unlink(missing_ok=True)
-
+        raise RuntimeError("FFmpeg conversion timed out")
+    except subprocess.CalledProcessError as e:
         error_message = f"FFmpeg error during audio conversion. Command: '{' '.join(e.cmd)}'. Stderr: {e.stderr.decode('utf-8', 'ignore')}"
         print(error_message) # Log for server-side diagnosis
+        Path(converted_path).unlink(missing_ok=True)
+        Path(temp_mp3_path).unlink(missing_ok=True)
         raise RuntimeError(f"FFmpeg error during audio conversion: {e}") # The raised error will still have details via e
+    except Exception:
+        Path(converted_path).unlink(missing_ok=True)
+        Path(temp_mp3_path).unlink(missing_ok=True)
+        raise
 
     # Clean up the original temporary file (original mp3) as it's now converted
     Path(temp_mp3_path).unlink(missing_ok=True)
@@ -198,7 +221,7 @@ def speed_to_rate(speed: float) -> str:
     Returns:
         str: The formatted "rate" string (e.g., "+50%" or "-50%").
     """
-    if speed < 0.25 or speed > 4.0:
+    if not math.isfinite(speed) or speed < 0.25 or speed > 4.0:
         raise ValueError("Speed must be between 0.25 and 4.0 (inclusive).")
 
     # Convert speed to percentage change

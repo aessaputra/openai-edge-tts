@@ -21,7 +21,7 @@ def test_dependabot_updates_python_docker_and_github_actions_weekly():
     assert ecosystems["docker"]["directory"] == "/"
 
 
-def test_dependabot_auto_merge_is_limited_to_non_major_updates():
+def test_dependabot_auto_merge_is_limited_to_minor_and_patch_updates():
     workflow = load_yaml(".github/workflows/auto-merge.yml")
     job = workflow["jobs"]["enable-auto-merge"]
     metadata, merge = job["steps"]
@@ -30,11 +30,30 @@ def test_dependabot_auto_merge_is_limited_to_non_major_updates():
     assert metadata["uses"] == "dependabot/fetch-metadata@v2"
     assert metadata["id"] == "metadata"
     assert merge["if"] == (
-        "steps.metadata.outputs.update-type != 'version-update:semver-major'"
+        "steps.metadata.outputs.update-type == 'version-update:semver-minor'"
+        " || steps.metadata.outputs.update-type == 'version-update:semver-patch'"
     )
     assert merge["run"] == 'gh pr merge --auto --squash "$PR_URL"'
     assert merge["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert workflow["permissions"] == {"pull-requests": "write"}
+
+
+def test_validate_workflow_lints_tests_too():
+    workflow = load_yaml(".github/workflows/validate.yml")
+    validate = next(
+        step for step in workflow["jobs"]["validate"]["steps"]
+        if step.get("name") == "Validate"
+    )
+
+    assert "ruff check app/ tests/" in validate["run"]
+
+
+def test_coolify_compose_passes_request_and_ffmpeg_limits():
+    compose = load_yaml("docker-compose.coolify.yml")
+    environment = compose["services"]["app"]["environment"]
+
+    assert "MAX_CONTENT_LENGTH=${MAX_CONTENT_LENGTH:-1048576}" in environment
+    assert "FFMPEG_TIMEOUT_SECONDS=${FFMPEG_TIMEOUT_SECONDS:-60}" in environment
 
 
 def test_pull_request_gate_runs_tests_and_builds_image_without_publishing():
@@ -63,6 +82,18 @@ def test_pull_request_gate_runs_tests_and_builds_image_without_publishing():
     )
     assert build["uses"] == "docker/build-push-action@v7"
     assert build["with"]["push"] is False
+
+
+def test_container_smoke_test_checks_docs_and_openapi():
+    workflow = load_yaml(".github/workflows/ci-cd.yml")
+    smoke = next(
+        step for step in workflow["jobs"]["build-pr"]["steps"]
+        if step.get("name") == "Smoke test"
+    )
+
+    assert "/health" in smoke["run"]
+    assert "/openapi.json" in smoke["run"]
+    assert "grep -qi swagger" in smoke["run"]
 
 
 def test_health_check_runs_only_where_deploy_runs():
@@ -118,3 +149,31 @@ def test_health_script_fails_on_unexpected_status(tmp_path):
 
     assert result.returncode == 1
     assert "health check failed" in result.stderr
+
+
+def test_health_script_default_retry_count_is_60(tmp_path):
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    curl = stub_dir / "curl"
+    curl.write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' "$STUB_RESPONSE"\n')
+    curl.chmod(0o755)
+    sleep = stub_dir / "sleep"
+    sleep.write_text('#!/usr/bin/env bash\necho sleep >> "$SLEEP_LOG"\n')
+    sleep.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{stub_dir}{os.pathsep}{os.environ['PATH']}",
+        "STUB_RESPONSE": '{"status": "booting"}',
+        "SLEEP_LOG": str(tmp_path / "sleep.log"),
+    }
+
+    result = subprocess.run(
+        [str(ROOT / "scripts/verify_health.sh"), "http://example.test/health"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 1
+    assert result.stdout.count("waiting for healthy response") == 60
+    assert len((tmp_path / "sleep.log").read_text().splitlines()) == 60

@@ -85,6 +85,22 @@ def test_speech_rejects_non_string_input(monkeypatch):
     assert response.json["error"] == "'input' must be a string"
 
 
+def test_app_enforces_request_size_limit():
+    assert server.app.config["MAX_CONTENT_LENGTH"] > 0
+
+
+def test_speech_rejects_request_body_over_limit(monkeypatch):
+    monkeypatch.setattr("utils.REQUIRE_API_KEY", False)
+    monkeypatch.setitem(server.app.config, "MAX_CONTENT_LENGTH", 32)
+
+    response = server.app.test_client().post(
+        "/v1/audio/speech", data=b'{"input":"' + b"x" * 100 + b'"}',
+        content_type="application/json",
+    )
+
+    assert response.status_code == 413
+
+
 def test_speech_rejects_input_over_character_limit(monkeypatch):
     monkeypatch.setattr("utils.REQUIRE_API_KEY", False)
     monkeypatch.setattr(server, "MAX_INPUT_CHARS", 5)
@@ -185,6 +201,35 @@ def test_sse_stream_times_out_when_upstream_stalls(monkeypatch):
     assert "speech.audio.done" not in events
 
 
+def test_sse_timeout_closes_slow_client_stream(monkeypatch):
+    monkeypatch.setattr("utils.REQUIRE_API_KEY", False)
+    monkeypatch.setattr(server, "TTS_TIMEOUT_SECONDS", 0.05)
+    consumed = threading.Event()
+    closed = threading.Event()
+
+    def continuous_stream(*args):
+        try:
+            while True:
+                yield b"audio"
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(server, "generate_speech_stream", continuous_stream)
+    response = server.app.test_client().post(
+        "/v1/audio/speech", json={"input": "hello", "stream_format": "sse"},
+        buffered=False,
+    )
+
+    iterator = iter(response.response)
+    assert next(iterator).startswith(b"data: ")
+    consumed.set()
+    time.sleep(0.1)
+    response.close()
+
+    assert consumed.is_set()
+    assert closed.wait(timeout=1)
+
+
 def test_sse_timeout_releases_generation_slot_once(monkeypatch):
     monkeypatch.setattr("utils.REQUIRE_API_KEY", False)
     monkeypatch.setattr(server, "TTS_TIMEOUT_SECONDS", 0.05)
@@ -219,6 +264,27 @@ def test_sse_rejects_input_over_character_limit(monkeypatch):
 
     assert response.status_code == 400
     assert response.json["error"] == "'input' must be at most 5 characters"
+
+
+@pytest.mark.parametrize("speed", [float("nan"), float("inf"), float("-inf")])
+def test_speech_rejects_non_finite_speed(monkeypatch, speed):
+    monkeypatch.setattr("utils.REQUIRE_API_KEY", False)
+
+    response = server.app.test_client().post(
+        "/v1/audio/speech", json={"input": "hello", "speed": speed}
+    )
+
+    assert response.status_code == 400
+
+
+def test_speech_rejects_unsupported_response_format(monkeypatch):
+    monkeypatch.setattr("utils.REQUIRE_API_KEY", False)
+
+    response = server.app.test_client().post(
+        "/v1/audio/speech", json={"input": "hello", "response_format": "xyz"}
+    )
+
+    assert response.status_code == 400
 
 
 def test_speech_rejects_non_numeric_speed(monkeypatch):

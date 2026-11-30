@@ -9,7 +9,7 @@ A self-hosted text-to-speech API that emulates OpenAI's `/v1/audio/speech` endpo
 - OpenAI voice aliases and direct `edge-tts` voice IDs
 - Output formats: `mp3`, `opus`, `aac`, `flac`, `wav`
 - Bearer API-key authentication (optional)
-- OpenAPI 3.0 spec at `/openapi.json` and Swagger UI at `/docs`
+- OpenAPI 3.0 spec at `/openapi.json` and Swagger UI at `/`
 - Structured JSON errors
 - Bounded concurrency and request timeouts
 
@@ -55,7 +55,9 @@ Configuration is read from environment variables or a `.env` file.
 | `DEFAULT_SPEED` | `1.0` | Playback speed used when the request omits `speed` |
 | `DEFAULT_LANGUAGE` | `id-ID` | Fallback locale for `/v1/voices` |
 | `MAX_INPUT_CHARS` | `5000` | Maximum accepted input length |
+| `MAX_CONTENT_LENGTH` | `1048576` | Maximum request body size in bytes |
 | `TTS_TIMEOUT_SECONDS` | `60` | Per-request generation timeout |
+| `FFMPEG_TIMEOUT_SECONDS` | `60` | Timeout for non-MP3 audio conversion |
 | `TRUST_PROXY` | `False` | Trust one upstream proxy for client IP and scheme |
 
 `.env.example`:
@@ -73,7 +75,7 @@ TRUST_PROXY=False
 
 ## API
 
-Interactive documentation is available at `/docs`; the machine-readable spec is at `/openapi.json`.
+Interactive documentation is available at `/`; the machine-readable spec is at `/openapi.json`.
 
 ### Endpoints
 
@@ -86,7 +88,7 @@ Interactive documentation is available at `/docs`; the machine-readable spec is 
 | `GET/POST` | `/v1/voices` | Yes | Native Edge voices, optional locale filter |
 | `GET/POST` | `/v1/voices/all` | Yes | All native Edge voices |
 | `GET` | `/health` | No | Liveness check |
-| `GET` | `/docs` | No | Swagger UI |
+| `GET` | `/` | No | Swagger UI |
 | `GET` | `/openapi.json` | No | OpenAPI specification |
 
 Alternate aliases remain available for existing clients and are not listed in the OpenAPI spec: `/audio/speech`, `/models`, `/audio/models`, `/audio/voices`, `/voices`, `/voices/all`.

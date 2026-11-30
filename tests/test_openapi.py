@@ -33,8 +33,8 @@ def test_openapi_spec_lists_canonical_routes_only(client):
         assert alias not in paths
 
 
-def test_swagger_ui_is_served(client):
-    response = client.get("/docs")
+def test_swagger_ui_is_served_at_domain_root(client):
+    response = client.get("/")
 
     assert response.status_code == 200
     assert b"swagger" in response.data.lower()
