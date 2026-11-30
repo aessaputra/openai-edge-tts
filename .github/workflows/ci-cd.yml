@@ -31,6 +31,7 @@ jobs:
         run: |
           python -m compileall -q app
           python -m pip install --upgrade "pip>=25.1"
+          python -m pip install -r requirements.txt
           python -m pip install --group dev
           ruff check app/
           pytest -q --cov=app --cov-report=term-missing --cov-report=xml
@@ -91,6 +92,7 @@ jobs:
         run: |
           python -m compileall -q app
           python -m pip install --upgrade "pip>=25.1"
+          python -m pip install -r requirements.txt
           python -m pip install --group dev
           ruff check app/
           pytest -q --cov=app --cov-report=term-missing --cov-report=xml
