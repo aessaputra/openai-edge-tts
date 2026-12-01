@@ -209,14 +209,12 @@ def test_protected_voices_route_accepts_valid_key(monkeypatch):
     assert response.json == {"voices": [{"language": "id-ID"}]}
 
 
-def test_voices_route_accepts_locale_in_post_body(monkeypatch):
+def test_voice_listing_rejects_post(monkeypatch):
     monkeypatch.setattr("utils.REQUIRE_API_KEY", False)
-    monkeypatch.setattr(server, "get_voices", lambda language: [{"language": language}])
 
     response = server.app.test_client().post("/v1/voices", json={"locale": "en-US"})
 
-    assert response.status_code == 200
-    assert response.json == {"voices": [{"language": "en-US"}]}
+    assert response.status_code == 405
 
 
 def test_all_voices_route_returns_unfiltered_voices(monkeypatch):

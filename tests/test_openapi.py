@@ -15,6 +15,9 @@ def client():
 
 def test_openapi_spec_lists_canonical_routes_only(client):
     paths = client.get("/openapi.json").get_json()["paths"]
+    for path, methods in paths.items():
+        if path in {"/v1/models", "/v1/audio/models", "/v1/audio/voices", "/v1/voices", "/v1/voices/all"}:
+            assert set(methods) == {"get"}
 
     assert "/health" in paths
     assert "/v1/audio/speech" in paths
@@ -79,8 +82,27 @@ def test_protected_endpoints_document_bearer_auth(client):
 
     assert paths["/v1/audio/speech"]["post"]["security"] == [{"BearerAuth": []}]
     assert paths["/v1/voices"]["get"]["security"] == [{"BearerAuth": []}]
-    assert paths["/v1/voices/all"]["post"]["security"] == [{"BearerAuth": []}]
+    assert paths["/v1/voices/all"]["get"]["security"] == [{"BearerAuth": []}]
     assert "security" not in paths["/health"]["get"]
+
+
+def test_voices_get_documents_language_and_locale_query_params(client):
+    params = client.get("/openapi.json").get_json()["paths"]["/v1/voices"]["get"]["parameters"]
+
+    names = {p["name"]: p["in"] for p in params}
+    assert names.get("language") == "query"
+    assert names.get("locale") == "query"
+
+
+def test_speech_documents_413_and_json_error_body(client):
+    operation = client.get("/openapi.json").get_json()["paths"]["/v1/audio/speech"]["post"]
+
+    assert "413" in operation["responses"]
+    error_schema = operation["responses"]["400"]["content"]["application/json"]["schema"]
+    assert error_schema["$ref"].endswith("/JsonError")
+
+    schemas = client.get("/openapi.json").get_json()["components"]["schemas"]
+    assert schemas["JsonError"]["properties"] == {"error": {"type": "string"}}
 
 
 def test_legacy_aliases_still_work(client, monkeypatch):

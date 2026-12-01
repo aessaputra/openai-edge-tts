@@ -1,4 +1,4 @@
-# OpenAI-Compatible Edge-TTS API
+# OpenAI-compatible Edge TTS API
 
 A self-hosted text-to-speech API that emulates OpenAI's `/v1/audio/speech` endpoint using Microsoft Edge's online TTS service through [`edge-tts`](https://github.com/rany2/edge-tts). It supports OpenAI-style requests, native Edge voices, multiple audio formats, and Server-Sent Events streaming.
 
@@ -82,11 +82,11 @@ Interactive documentation is available at `/`; the machine-readable spec is at `
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | `POST` | `/v1/audio/speech` | Yes | Generate speech |
-| `GET/POST` | `/v1/models` | No | List models |
-| `GET/POST` | `/v1/audio/models` | No | Alias of `/v1/models` |
-| `GET/POST` | `/v1/audio/voices` | No | OpenAI-style voice IDs |
-| `GET/POST` | `/v1/voices` | Yes | Native Edge voices, optional locale filter |
-| `GET/POST` | `/v1/voices/all` | Yes | All native Edge voices |
+| `GET` | `/v1/models` | No | List models |
+| `GET` | `/v1/audio/models` | No | Alias of `/v1/models` |
+| `GET` | `/v1/audio/voices` | No | OpenAI-style voice IDs |
+| `GET` | `/v1/voices` | Yes | Native Edge voices, optional locale filter |
+| `GET` | `/v1/voices/all` | Yes | All native Edge voices |
 | `GET` | `/health` | No | Liveness check |
 | `GET` | `/` | No | Swagger UI |
 | `GET` | `/openapi.json` | No | OpenAPI specification |
@@ -134,9 +134,9 @@ data: {"type": "error", "error": "..."}
 
 ### Voices
 
-- `GET/POST /v1/voices` accepts an optional `language` or `locale` query parameter, or a JSON body with either key.
-- `GET/POST /v1/voices/all` ignores filters and returns every voice.
-- `GET/POST /v1/audio/voices` returns OpenAI-style IDs mapped to voice names.
+- `GET /v1/voices` accepts an optional `language` or `locale` query parameter.
+- `GET /v1/voices/all` ignores filters and returns every voice.
+- `GET /v1/audio/voices` returns OpenAI-style IDs mapped to voice names.
 
 ### Health
 
@@ -160,6 +160,7 @@ Errors return a JSON body:
 | --- | --- |
 | `400` | Invalid request body or parameters |
 | `401` | Missing or invalid API key |
+| `413` | Request body exceeds `MAX_CONTENT_LENGTH` |
 | `500` | Internal error |
 | `504` | Generation timed out |
 

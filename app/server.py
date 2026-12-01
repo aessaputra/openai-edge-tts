@@ -58,7 +58,7 @@ CORS(app, resources={r"/*": {"origins": "*"}})
 
 # API documentation (flask-smorest / OpenAPI)
 app.config.update(
-    API_TITLE="OpenAI Edge TTS",
+    API_TITLE="OpenAI-compatible Edge TTS API",
     API_VERSION="v1",
     OPENAPI_VERSION="3.0.2",
     OPENAPI_URL_PREFIX="/",
@@ -108,6 +108,15 @@ class SpeechRequestSchema(ma.Schema):
     )
 
 
+class VoicesFilterSchema(ma.Schema):
+    language = ma.fields.String(metadata={"description": "Locale filter, for example id-ID."})
+    locale = ma.fields.String(metadata={"description": "Alias of language."})
+
+
+class JsonErrorSchema(ma.Schema):
+    error = ma.fields.String()
+
+
 class HealthSchema(ma.Schema):
     status = ma.fields.String()
 
@@ -149,8 +158,10 @@ class VoicesSchema(ma.Schema):
 
 
 api.spec.components.schema("SpeechRequest", schema=SpeechRequestSchema)
+api.spec.components.schema("VoicesFilter", schema=VoicesFilterSchema)
+api.spec.components.schema("JsonError", schema=JsonErrorSchema)
 
-blp = Blueprint("tts", __name__, description="OpenAI-compatible Edge TTS API")
+blp = Blueprint("speech", __name__, description="OpenAI-compatible Edge TTS API")
 
 # DEFAULT_MODEL = os.getenv('DEFAULT_MODEL', 'tts-1')
 
@@ -347,10 +358,26 @@ def generate_sse_audio_stream(chunks, voice, speed):
             }
             | {"text/event-stream": {"schema": {"type": "string"}}},
         },
-        "400": {"description": "Invalid request body or parameters."},
-        "401": {"description": "Missing or invalid API key."},
-        "500": {"description": "Internal server error."},
-        "504": {"description": "TTS generation timed out."},
+        "400": {
+            "description": "Invalid request body or parameters.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JsonError"}}},
+        },
+        "401": {
+            "description": "Missing or invalid API key.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JsonError"}}},
+        },
+        "413": {
+            "description": "Request body exceeds MAX_CONTENT_LENGTH.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JsonError"}}},
+        },
+        "500": {
+            "description": "Internal server error.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JsonError"}}},
+        },
+        "504": {
+            "description": "TTS generation timed out.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JsonError"}}},
+        },
     },
 )
 @require_api_key
@@ -428,8 +455,8 @@ def text_to_speech():
 def health():
     return jsonify({"status": "ok"})
 
-@blp.route('/v1/models', methods=['GET', 'POST'])
-@blp.route('/v1/audio/models', methods=['GET', 'POST'])
+@blp.route('/v1/models', methods=['GET'])
+@blp.route('/v1/audio/models', methods=['GET'])
 @blp.response(200, ModelsSchema, description="Available TTS models.")
 def list_models():
     payload = get_models_openai()
@@ -438,17 +465,23 @@ def list_models():
     return jsonify(payload)
 
 # OpenAI endpoint format
-@blp.route('/v1/audio/voices', methods=['GET', 'POST'])
+@blp.route('/v1/audio/voices', methods=['GET'])
 @blp.response(200, FormattedVoicesSchema, description="Voices with friendly IDs.")
 def list_voices_formatted():
     return jsonify({"voices": get_voices_formatted()})
 
-@blp.route('/v1/voices', methods=['GET', 'POST'])
+@blp.route('/v1/voices', methods=['GET'])
 @blp.response(200, VoicesSchema, description="Native Edge TTS voices.")
 @blp.doc(
     summary="List native voices",
-    description="Optional 'language' or 'locale' filter, passed as query params or a JSON body.",
+    description="Optional 'language' or 'locale' query filter.",
     security=[{"BearerAuth": []}],
+    parameters=[
+        {"name": "language", "in": "query", "required": False,
+         "schema": {"type": "string"}, "description": "Locale filter, for example id-ID."},
+        {"name": "locale", "in": "query", "required": False,
+         "schema": {"type": "string"}, "description": "Alias of language."},
+    ],
 )
 @require_api_key
 def list_voices():
@@ -465,7 +498,7 @@ def list_voices():
 
     return jsonify({"voices": get_voices(specific_language)})
 
-@blp.route('/v1/voices/all', methods=['GET', 'POST'])
+@blp.route('/v1/voices/all', methods=['GET'])
 @blp.response(200, VoicesSchema, description="All native Edge TTS voices.")
 @blp.doc(
     summary="List all native voices",
@@ -482,15 +515,15 @@ api.register_blueprint(blp)
 app.add_url_rule('/audio/speech', endpoint='text_to_speech_alias',
                  view_func=text_to_speech, methods=['POST'])
 app.add_url_rule('/models', endpoint='models_alias',
-                 view_func=list_models, methods=['GET', 'POST'])
+                 view_func=list_models, methods=['GET'])
 app.add_url_rule('/audio/models', endpoint='audio_models_alias',
-                 view_func=list_models, methods=['GET', 'POST'])
+                 view_func=list_models, methods=['GET'])
 app.add_url_rule('/audio/voices', endpoint='audio_voices_alias',
-                 view_func=list_voices_formatted, methods=['GET', 'POST'])
+                 view_func=list_voices_formatted, methods=['GET'])
 app.add_url_rule('/voices', endpoint='voices_alias',
-                 view_func=list_voices, methods=['GET', 'POST'])
+                 view_func=list_voices, methods=['GET'])
 app.add_url_rule('/voices/all', endpoint='voices_all_alias',
-                 view_func=list_all_voices, methods=['GET', 'POST'])
+                 view_func=list_all_voices, methods=['GET'])
 
 print(" Edge TTS (Free Azure TTS) Replacement for OpenAI's TTS API")
 print(" ")
